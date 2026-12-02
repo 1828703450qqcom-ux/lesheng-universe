@@ -268,7 +268,31 @@ app.put('/api/characters/me', requireAuth, (req, res) => {
   broadcast({ type: 'character:update', character: characterView(data.characters[index]) });
   res.json(characterView(data.characters[index]));
 });
-app.post('/api/characters', requireAuth, (req, res) => { const body = req.body || {}; const item = { id: uid('character'), user_id: req.user.id, name: body.name || '未命名角色', avatar: body.avatar || '2D', mood: body.mood || '等待被理解', goal: body.goal || '', story: body.story || '', personality: body.personality || [], color: body.color || '#88a9d6', appearance: body.appearance || defaultAppearance, prop: body.prop || '纸飞机', reason: body.reason || '', song_id: body.songId || 'song_001', position: { x: 50, y: 50 }, created_at: now() }; data.characters.push(item); save(); res.status(201).json(characterView(item)); });
+app.post('/api/characters', requireAuth, (req, res) => {
+  if (myCharacter(req)) return res.status(409).json({ error: '角色已存在，请使用更新接口' });
+  const body = req.body || {};
+  const baseCharacter = {
+    id: uid('character'),
+    user_id: req.user.id,
+    name: '未命名角色',
+    avatar: '2D',
+    mood: '等待被理解',
+    goal: '',
+    story: '',
+    personality: [],
+    color: '#88a9d6',
+    appearance: defaultAppearance,
+    prop: '纸飞机',
+    reason: '',
+    song_id: data.songs.some(s => s.id === body.songId) ? body.songId : 'song_001',
+    position: { x: 50, y: 50 },
+    created_at: now(),
+  };
+  const item = sanitizeCharacterUpdate(body, baseCharacter);
+  data.characters.push(item);
+  save();
+  res.status(201).json(characterView(item));
+});
 
 // ---------- 歌曲 ----------
 app.get('/api/songs', (req, res) => { const query = String(req.query.q || '').trim().toLowerCase(); const catalog = [...data.songs, ...bundledSongs.filter(song => !data.songs.some(item => item.id === song.id))]; const songs = query ? catalog.filter(song => `${song.title} ${song.artist} ${song.mood || ''}`.toLowerCase().includes(query)) : catalog; res.json(songs.map(song => ({ ...song, playback_url: `/api/songs/${song.id}/playback` }))); });
@@ -284,6 +308,10 @@ app.post('/api/songs/:id/audio', requireAuth, (req, res) => {
     const song = data.songs.find(item => item.id === req.params.id);
     if (!song) { if (req.file) fs.unlink(req.file.path, () => {}); return res.status(404).json({ error: '歌曲不存在' }); }
     if (!req.file) return res.status(400).json({ error: '请选择完整音频文件' });
+    if (song.audio_source === 'user-authorized-upload' && song.uploaded_by && song.uploaded_by !== req.user.id) {
+      fs.unlink(req.file.path, () => {});
+      return res.status(403).json({ error: '只能替换自己导入的音频' });
+    }
     if (song.audio_url?.startsWith('/media/audio/') && song.uploaded_by === req.user.id) {
       const previous = path.join(audioDir, path.basename(song.audio_url));
       if (fs.existsSync(previous)) fs.unlinkSync(previous);
@@ -370,7 +398,13 @@ app.post('/api/listening/rooms', requireAuth, (req, res) => {
   broadcast({ type: 'room:created', room: item });
   res.status(201).json(item);
 });
-app.get('/api/listening/rooms/:id', requireAuth, (req, res) => { const item = data.listening_rooms.find(r => r.id === req.params.id); if (!item) return res.status(404).json({ error: '房间不存在' }); res.json(item); });
+app.get('/api/listening/rooms/:id', requireAuth, (req, res) => {
+  const item = data.listening_rooms.find(r => r.id === req.params.id);
+  if (!item) return res.status(404).json({ error: '房间不存在' });
+  const myId = myCharacter(req)?.id;
+  if (item.host !== myId && item.guest !== myId) return res.status(403).json({ error: '只能查看自己的共听房间' });
+  res.json(item);
+});
 app.put('/api/listening/rooms/:id', requireAuth, (req, res) => {
   const item = data.listening_rooms.find(r => r.id === req.params.id);
   if (!item) return res.status(404).json({ error: '房间不存在' });
@@ -409,12 +443,19 @@ app.put('/api/notifications/:id/read', requireAuth, (req, res) => { const item =
 
 // ---------- 个人资料 ----------
 app.get('/api/profile', requireAuth, (req, res) => res.json(publicUser(req.user)));
+const ALLOWED_USER_SETTINGS = ['publicCharacter', 'strangerMessages', 'autoplay', 'notifications'];
 app.put('/api/profile', requireAuth, (req, res) => {
   const body = req.body || {};
   if (typeof body.name === 'string' && body.name.trim()) req.user.name = body.name.trim().slice(0, 30);
   if (typeof body.bio === 'string') req.user.bio = body.bio.slice(0, 200);
   if (typeof body.avatar === 'string' && body.avatar) req.user.avatar = body.avatar.slice(0, 8);
-  if (body.settings && typeof body.settings === 'object') req.user.settings = { ...req.user.settings, ...body.settings };
+  if (body.settings && typeof body.settings === 'object') {
+    const nextSettings = { ...(req.user.settings || {}) };
+    for (const key of ALLOWED_USER_SETTINGS) {
+      if (typeof body.settings[key] === 'boolean') nextSettings[key] = body.settings[key];
+    }
+    req.user.settings = nextSettings;
+  }
   save();
   res.json(publicUser(req.user));
 });
