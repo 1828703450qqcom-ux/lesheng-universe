@@ -25,6 +25,7 @@
 !/client/package-lock.json
 /server/*
 !/server/src/
+!/server/test/
 !/server/package.json
 !/server/package-lock.json
 /docs/*

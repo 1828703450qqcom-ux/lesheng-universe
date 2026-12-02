@@ -11,9 +11,9 @@ import { bundledSongs, resolveSongPlayback } from './musicPlayback.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(__dirname, '..');
-const dataDir = path.join(root, 'data');
+const dataDir = process.env.LESHENG_DATA_DIR ? path.resolve(process.env.LESHENG_DATA_DIR) : path.join(root, 'data');
 const dataFile = path.join(dataDir, 'lesheng.json');
-const audioDir = path.join(root, 'uploads', 'audio');
+const audioDir = process.env.LESHENG_UPLOAD_DIR ? path.join(path.resolve(process.env.LESHENG_UPLOAD_DIR), 'audio') : path.join(root, 'uploads', 'audio');
 fs.mkdirSync(dataDir, { recursive: true });
 fs.mkdirSync(audioDir, { recursive: true });
 const now = () => new Date().toISOString();
@@ -472,10 +472,18 @@ app.get('/api/plaza', (req, res) => {
     return { id: c.id, name: c.name, avatar: c.avatar, appearance: { ...c.appearance, moodBubble }, mood: c.mood, song_title: c.song_title, moodBubble, position: c.position || defaults[index] || { x: 50, y: 50 }, mine: Boolean(req.user && c.user_id === req.user.id) };
   }));
 });
+function clampPosition(rawX, rawY) {
+  const x = Number(rawX);
+  const y = Number(rawY);
+  if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
+  return { x: Math.max(8, Math.min(92, x)), y: Math.max(12, Math.min(80, y)) };
+}
 app.put('/api/plaza/:id/position', requireAuth, (req, res) => {
   const mine = myCharacter(req);
   if (!mine || mine.id !== req.params.id) return res.status(403).json({ error: '只能移动自己的角色' });
-  mine.position = { x: Math.max(8, Math.min(92, Number(req.body.x))), y: Math.max(12, Math.min(80, Number(req.body.y))) };
+  const position = clampPosition(req.body?.x, req.body?.y);
+  if (!position) return res.status(400).json({ error: '坐标参数无效' });
+  mine.position = position;
   save();
   broadcast({ type: 'plaza:move', id: mine.id, position: mine.position });
   res.json(mine.position);
@@ -494,19 +502,23 @@ wss.on('connection', (socket, req) => {
   socket.on('message', raw => {
     try {
       const message = JSON.parse(raw.toString());
-      if (message.type === 'plaza:move' && message.id) {
-        const character = data.characters.find(c => c.id === message.id);
-        // 只有登录用户本人才能移动自己的角色
-        if (!user || !character || character.user_id !== user.id) return;
-        character.position = { x: Math.max(8, Math.min(92, Number(message.position?.x))), y: Math.max(12, Math.min(80, Number(message.position?.y))) };
-        save();
-      }
-      broadcast(message, socket);
+      if (message?.type !== 'plaza:move' || !message.id) return;
+      const character = data.characters.find(c => c.id === message.id);
+      // 只有登录用户本人才能移动自己的角色
+      if (!user || !character || character.user_id !== user.id) return;
+      const position = clampPosition(message.position?.x, message.position?.y);
+      if (!position) return;
+      character.position = position;
+      save();
+      broadcast({ type: 'plaza:move', id: character.id, position: character.position }, socket);
     } catch {
       socket.send(JSON.stringify({ type: 'error', message: '消息格式错误' }));
     }
   });
 });
 
+export { app, server, wss, clampPosition };
 const port = process.env.PORT || 4000;
-server.listen(port, () => console.log(`乐生宇宙 API + WebSocket running at http://localhost:${port}`));
+if (process.env.LESHENG_NO_LISTEN !== '1') {
+  server.listen(port, () => console.log(`乐生宇宙 API + WebSocket running at http://localhost:${port}`));
+}
